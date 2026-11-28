@@ -1,0 +1,18 @@
+{
+  "id": "auto-off",
+  "type": "recipe",
+  "name": "Auto-off timer",
+  "version": "0.1.0",
+  "description": "Turns an equipment back off a set time after it was turned on, whoever turned it on. A pilot-wire heater goes back to eco.",
+  "icon": "Timer",
+  "repo": "mchacher/sowel-recipe-auto-off",
+  "author": "mchacher",
+  "tags": ["automation", "timer", "heater", "light", "switch"],
+  "i18n": {
+    "fr": {
+      "name": "Minuterie",
+      "description": "Éteint un équipement un temps donné après son allumage, quelle qu'en soit l'origine. Un radiateur fil pilote repasse en éco."
+    }
+  },
+  "sowelVersion": ">=1.35.0"
+}
