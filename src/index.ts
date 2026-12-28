@@ -9,7 +9,8 @@
 // "On" and "off" follow the equipment's meaning, not the relay:
 // - a pilot-wire heater (`heater`) is on in comfort, which is relay OFF,
 //   and is turned off by switching it to eco, which is relay ON;
-// - every other type is on when its `state` is ON.
+// - every other type is on when its `state` is ON. A light on several modules
+//   is turned off whole (Sowel 1.109.0 and later).
 //
 // Rules:
 // - turned off before the end (by hand or otherwise): the timer is dropped;
@@ -25,7 +26,7 @@ interface EquipmentDetails {
   name: string;
   type: string;
   dataBindings: Array<{ alias: string }>;
-  orderBindings: Array<{ alias: string; enumValues?: string[] }>;
+  orderBindings: Array<{ alias: string; category?: string; enumValues?: string[] }>;
 }
 
 export interface RecipeContext {
@@ -50,6 +51,7 @@ export interface RecipeContext {
   };
   log: (message: string, level?: "info" | "warn" | "error") => void;
   helpers: {
+    turnOffLights?(lightIds: string[], ctx: RecipeContext): string[];
     parseDuration(value: unknown): number;
     formatDuration(ms: number): string;
   };
@@ -101,6 +103,9 @@ export const SUPPORTED_TYPES = [
   "water_heater",
   "water_valve",
 ];
+
+/** What Sowel calls the order that switches a light, before 1.109.0 and since. */
+const SWITCH_CATEGORIES = ["light_toggle", "toggle_power"];
 
 const DEFAULT_DURATION = "30m";
 
@@ -244,6 +249,21 @@ export function createRecipe(): RecipeDefinition {
         return order?.enumValues?.find((v) => v.toLowerCase() === target) ?? target.toUpperCase();
       }
 
+      /**
+       * A light on several modules, through the core's helper: since Sowel
+       * 1.109.0 it switches them all, where the `state` order switches one. An
+       * older helper sends the light's first switch alone.
+       *
+       * False: `state` is still to be sent. The light has one switch, or the
+       * helper found none, or its first one is not `state`.
+       */
+      function turnOffModules(eq: EquipmentDetails): boolean {
+        const switches = eq.orderBindings.filter((o) => SWITCH_CATEGORIES.includes(o.category ?? ""));
+        if (!eq.type.startsWith("light_") || switches.length < 2 || !ctx.helpers.turnOffLights) return false;
+        const errors = ctx.helpers.turnOffLights([eq.id], ctx);
+        return errors.length === 0 && switches[0].alias === "state";
+      }
+
       // --- Persisted deadlines ---
 
       function readDeadlines(): Record<string, string> {
@@ -278,9 +298,14 @@ export function createRecipe(): RecipeDefinition {
         }
         const value = offOrderValue(eq);
         const what = eq.type === "heater" ? "back to eco" : "turned off";
+        const done = () => ctx.log(`${eq.name} ${what} after ${ctx.helpers.formatDuration(durationMs)}`);
+        if (turnOffModules(eq)) {
+          done();
+          return;
+        }
         ctx.equipmentManager
           .executeOrder(id, "state", value)
-          .then(() => ctx.log(`${eq.name} ${what} after ${ctx.helpers.formatDuration(durationMs)}`))
+          .then(done)
           .catch((err: unknown) => {
             ctx.logger.error({ err, equipmentId: id }, "Auto-off order failed");
             ctx.log(`${eq.name} could not be turned off: ${err instanceof Error ? err.message : String(err)}`, "error");

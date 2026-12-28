@@ -9,6 +9,8 @@ interface FakeEq {
   type: string;
   state: unknown;
   enumValues?: string[];
+  /** The aliases of its switches, by default `state` alone, without a category. */
+  switches?: string[];
 }
 
 function parseDuration(v: unknown): number {
@@ -39,7 +41,9 @@ function makeCtx(eqs: FakeEq[], persisted: Record<string, unknown> = {}) {
               name: e.name,
               type: e.type,
               dataBindings: [{ alias: "state" }],
-              orderBindings: [{ alias: "state", enumValues: e.enumValues }],
+              orderBindings: e.switches
+                ? e.switches.map((alias) => ({ alias, category: "light_toggle", enumValues: e.enumValues }))
+                : [{ alias: "state", enumValues: e.enumValues }],
             }
           : null;
       },
@@ -128,6 +132,47 @@ describe("instance", () => {
     f.report("l1", "ON");
     await vi.advanceTimersByTimeAsync(5 * MIN);
     expect(f.orders).toEqual([{ id: "l1", alias: "state", value: "off" }]);
+  });
+
+  describe("a light on several modules", () => {
+    const pair = (switches: string[]): FakeEq => ({ ...lamp(), switches });
+    /** What the core's helper sends: every module since Sowel 1.109, the first one before. */
+    const helper = (f: ReturnType<typeof makeCtx>, aliases: string[], errors: string[] = []) => {
+      f.ctx.helpers.turnOffLights = vi.fn((ids: string[]) => {
+        for (const alias of aliases) f.orders.push({ id: ids[0], alias, value: "OFF" });
+        return errors;
+      });
+      return f;
+    };
+    const sent = async (f: ReturnType<typeof makeCtx>) => {
+      start(f, ["l1"], "5m");
+      f.report("l1", "ON");
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      return f.orders.map((o) => o.alias);
+    };
+
+    it("turns every module off, through the core", async () => {
+      const f = helper(makeCtx([pair(["state", "state_2"])]), ["state_2", "state"]);
+      expect(await sent(f)).toEqual(["state_2", "state"]);
+      expect(f.logs.at(-1)).toBe("Lampe turned off after 5m");
+    });
+
+    it("on an older Sowel, sends `state` once, as before", async () => {
+      expect(await sent(helper(makeCtx([pair(["state", "state_2"])]), ["state"]))).toEqual(["state"]);
+      expect(await sent(makeCtx([pair(["state", "state_2"])]))).toEqual(["state"]);
+    });
+
+    it("still sends `state` when the core's first switch is another one, or finds none", async () => {
+      expect(await sent(helper(makeCtx([pair(["power1", "state"])]), ["power1"]))).toEqual(["power1", "state"]);
+      expect(await sent(helper(makeCtx([pair(["state", "state_2"])]), [], ["none"]))).toEqual(["state"]);
+    });
+
+    it("leaves a light with one switch, and any other type, to their own order", async () => {
+      const one = helper(makeCtx([pair(["state"])]), []);
+      expect(await sent(one)).toEqual(["state"]);
+      const plug = helper(makeCtx([{ ...pair(["state", "state_2"]), type: "switch" }]), []);
+      expect(await sent(plug)).toEqual(["state"]);
+    });
   });
 
   it("drops the timer when turned off before the end", async () => {
