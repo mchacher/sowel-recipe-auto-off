@@ -1,6 +1,6 @@
 {
   "name": "sowel-recipe-auto-off",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Sowel recipe: Auto-off timer — turns an equipment back off a set time after it was turned on",
   "type": "module",
   "main": "dist/index.js",
