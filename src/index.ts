@@ -7,8 +7,12 @@
 // has its own timer.
 //
 // "On" and "off" follow the equipment's meaning, not the relay:
-// - a pilot-wire heater (`heater`) is on in comfort, which is relay OFF,
-//   and is turned off by switching it to eco, which is relay ON;
+// - a heater (`heater`) behind a relay on the pilot wire is on in comfort,
+//   which is relay OFF, and is turned off by switching it to eco, relay ON;
+// - a heater behind a pilot-wire module is on in comfort, comfort -1 and
+//   comfort -2, and is turned off by the mode eco. The wiring rule is Sowel's
+//   (core spec 217): one pilot-wire point is enough, and a `state` bound next
+//   to it is ignored, since it does not mean comfort or eco there;
 // - every other type is on when its `state` is ON. A light on several modules
 //   is turned off whole (Sowel 1.109.0 and later).
 //
@@ -25,7 +29,7 @@ interface EquipmentDetails {
   id: string;
   name: string;
   type: string;
-  dataBindings: Array<{ alias: string }>;
+  dataBindings: Array<{ alias: string; category?: string }>;
   orderBindings: Array<{ alias: string; category?: string; enumValues?: string[] }>;
 }
 
@@ -122,11 +126,68 @@ function isRelayOn(value: unknown): boolean {
   return value === true || String(value).toUpperCase() === "ON";
 }
 
-/** Whether the equipment is "on" in the user's sense. Unknown value → null. */
+/** Whether the equipment is "on" in the user's sense, from its relay. Unknown value → null. */
 export function isActive(type: string, value: unknown): boolean | null {
   if (value === undefined || value === null || value === "") return null;
   const relayOn = isRelayOn(value);
   return type === "heater" ? !relayOn : relayOn;
+}
+
+// --- Pilot-wire modules (core spec 217) ---
+
+const PILOT_ALIAS = "pilot_wire_mode";
+const PILOT_DATA_CATEGORY = "pilot_wire_mode";
+const PILOT_ORDER_CATEGORY = "set_pilot_wire_mode";
+const PILOT_OFF_MODE = "eco";
+
+const PILOT_MODE_ACTIVE = new Map<unknown, boolean>([
+  ["comfort", true],
+  ["comfort_minus_1", true],
+  ["comfort_minus_2", true],
+  ["eco", false],
+  ["frost_protection", false],
+  ["off", false],
+]);
+
+/** Whether a pilot-wire mode heats. A value outside Sowel's six modes → null. */
+export function isPilotModeActive(mode: unknown): boolean | null {
+  return PILOT_MODE_ACTIVE.get(mode) ?? null;
+}
+
+type Bindings = Pick<EquipmentDetails, "type" | "dataBindings" | "orderBindings">;
+
+/**
+ * The pilot-wire points of a heater, or null when it is not on a pilot-wire
+ * module. By category first, the alias being the fallback for a binding
+ * without one. A module may lack its reading or its order: `validate` says so.
+ */
+function pilotPoints(eq: Bindings) {
+  if (eq.type !== "heater") return null;
+  const data =
+    eq.dataBindings.find((d) => d.category === PILOT_DATA_CATEGORY) ??
+    eq.dataBindings.find((d) => d.alias === PILOT_ALIAS);
+  const order =
+    eq.orderBindings.find((o) => o.category === PILOT_ORDER_CATEGORY) ??
+    eq.orderBindings.find((o) => o.alias === PILOT_ALIAS);
+  return data || order ? { data, order } : null;
+}
+
+/** The reading that tells on from off, and how to read it. */
+function readingOf(eq: Bindings): { alias: string; active: (value: unknown) => boolean | null } {
+  const pilot = pilotPoints(eq);
+  return pilot
+    ? { alias: pilot.data?.alias ?? PILOT_ALIAS, active: isPilotModeActive }
+    : { alias: "state", active: (value) => isActive(eq.type, value) };
+}
+
+/** The order that turns the equipment off (eco for a heater). */
+function offOrder(eq: Bindings): { alias: string; value: string } {
+  const pilot = pilotPoints(eq);
+  if (pilot) return { alias: pilot.order?.alias ?? PILOT_ALIAS, value: PILOT_OFF_MODE };
+  const target = eq.type === "heater" ? "on" : "off";
+  const order = eq.orderBindings.find((o) => o.alias === "state");
+  const value = order?.enumValues?.find((v) => v.toLowerCase() === target) ?? target.toUpperCase();
+  return { alias: "state", value };
 }
 
 // ============================================================
@@ -197,6 +258,16 @@ export function createRecipe(): RecipeDefinition {
         if (!SUPPORTED_TYPES.includes(eq.type)) {
           throw new Error(`"${eq.name}" (${eq.type}) is not supported by this recipe`);
         }
+        const pilot = pilotPoints(eq);
+        if (pilot) {
+          if (!pilot.order) throw new Error(`"${eq.name}" has no pilot-wire mode order`);
+          if (!pilot.data) throw new Error(`"${eq.name}" has no pilot-wire mode reading`);
+          const modes = pilot.order.enumValues;
+          if (modes && modes.length > 0 && !modes.includes(PILOT_OFF_MODE)) {
+            throw new Error(`"${eq.name}" does not accept the eco mode`);
+          }
+          continue;
+        }
         if (!eq.orderBindings.some((o) => o.alias === "state")) {
           throw new Error(`"${eq.name}" has no "state" order`);
         }
@@ -235,18 +306,12 @@ export function createRecipe(): RecipeDefinition {
         const eq = details(id);
         if (!eq) return null;
         try {
-          const b = ctx.equipmentManager.getDataBindingsWithValues(id).find((x) => x.alias === "state");
-          return isActive(eq.type, b?.value);
+          const reading = readingOf(eq);
+          const b = ctx.equipmentManager.getDataBindingsWithValues(id).find((x) => x.alias === reading.alias);
+          return reading.active(b?.value);
         } catch {
           return null;
         }
-      }
-
-      /** Order value that turns the equipment off (eco for a heater). */
-      function offOrderValue(eq: EquipmentDetails): string {
-        const target = eq.type === "heater" ? "on" : "off";
-        const order = eq.orderBindings.find((o) => o.alias === "state");
-        return order?.enumValues?.find((v) => v.toLowerCase() === target) ?? target.toUpperCase();
       }
 
       /**
@@ -296,7 +361,7 @@ export function createRecipe(): RecipeDefinition {
           ctx.log(`Equipment ${id} not found, nothing turned off`, "warn");
           return;
         }
-        const value = offOrderValue(eq);
+        const { alias, value } = offOrder(eq);
         const what = eq.type === "heater" ? "back to eco" : "turned off";
         const done = () => ctx.log(`${eq.name} ${what} after ${ctx.helpers.formatDuration(durationMs)}`);
         if (turnOffModules(eq)) {
@@ -304,7 +369,7 @@ export function createRecipe(): RecipeDefinition {
           return;
         }
         ctx.equipmentManager
-          .executeOrder(id, "state", value)
+          .executeOrder(id, alias, value)
           .then(done)
           .catch((err: unknown) => {
             ctx.logger.error({ err, equipmentId: id }, "Auto-off order failed");
@@ -353,10 +418,11 @@ export function createRecipe(): RecipeDefinition {
             if (stopped) return;
             const id = event.equipmentId;
             if (typeof id !== "string" || !ids.includes(id)) return;
-            if (event.alias !== "state") return;
             const eq = details(id);
             if (!eq) return;
-            const active = isActive(eq.type, event.value);
+            const reading = readingOf(eq);
+            if (event.alias !== reading.alias) return;
+            const active = reading.active(event.value);
             if (active === null) return;
             const was = lastActive.get(id) ?? null;
             lastActive.set(id, active);
