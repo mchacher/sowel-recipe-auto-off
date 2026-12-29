@@ -4,11 +4,14 @@ Turns an equipment back off a set time after it was turned on, whatever turned i
 
 ## Supported equipments
 
-| Type                                         | "On" means          | Turned off by          |
-| -------------------------------------------- | ------------------- | ---------------------- |
-| `heater` (pilot wire)                        | comfort (relay OFF) | eco order (`state` ON) |
-| `light_onoff`, `light_dimmable`, `light_color` | `state` ON          | `state` OFF            |
-| `switch`, `water_heater`, `water_valve`      | `state` ON          | `state` OFF            |
+| Type                                           | "On" means                       | Turned off by          |
+| ---------------------------------------------- | -------------------------------- | ---------------------- |
+| `heater` on a pilot-wire module                | comfort, comfort -1, comfort -2  | mode `eco`             |
+| `heater` on a relay                            | comfort (relay OFF)              | eco order (`state` ON) |
+| `light_onoff`, `light_dimmable`, `light_color` | `state` ON                       | `state` OFF            |
+| `switch`, `water_heater`, `water_valve`        | `state` ON                       | `state` OFF            |
+
+On a pilot-wire module, eco, frost protection and off all count as "off": setting one of them by hand drops the timer. Going from comfort to comfort -1 or -2 does not restart the countdown. The module must report its mode and accept `eco`.
 
 ## Slots
 
